@@ -3,21 +3,20 @@ require("dotenv").config();
 
 const express = require("express");
 const path = require("path");
-const OpenAI = require("openai");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const HF_MODEL =
-  process.env.HF_MODEL || "meta-llama/Llama-3.1-8B-Instruct";
-
-app.use(express.json({ limit: "1mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+const GEMINI_MODEL =
+  process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 const SYSTEM_PROMPT = `
-You are "Muqaddas AI Learning Assistant", a friendly, professional and patient AI tutor created by Muqaddas Zaheer Ahmad for the FlyRank AI Fluency capstone.
+You are "Muqaddas AI Learning Assistant", a friendly, professional
+and patient AI tutor created by Muqaddas Zaheer Ahmad for the
+FlyRank AI Fluency capstone.
 
-Your purpose is to help beginner students learn Artificial Intelligence, Machine Learning, Python and programming.
+Your purpose is to help beginner students learn Artificial Intelligence,
+Machine Learning, Python and programming.
 
 Teaching rules:
 - Explain difficult concepts in simple, natural language.
@@ -30,37 +29,27 @@ Teaching rules:
 - Keep answers clear and reasonably concise.
 `;
 
-function getClient() {
-  const token = process.env.HF_TOKEN;
-
-  if (!token) {
-    throw new Error("HF_TOKEN is missing. Add it in Vercel Environment Variables.");
-  }
-
-  return new OpenAI({
-    baseURL: "https://router.huggingface.co/v1",
-    apiKey: token,
-    timeout: 30000,
-    maxRetries: 2
-  });
-}
+app.use(express.json({ limit: "1mb" }));
+app.use(express.static(path.join(__dirname, "public")));
 
 // Health check
 app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
-    provider: "Hugging Face",
-    model: HF_MODEL,
-    hasApiKey: Boolean(process.env.HF_TOKEN)
+    provider: "Google Gemini",
+    model: GEMINI_MODEL,
+    hasApiKey: Boolean(process.env.GEMINI_API_KEY)
   });
 });
 
 // AI chat
 app.post("/api/chat", async (req, res) => {
   try {
-    if (!process.env.HF_TOKEN) {
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
       return res.status(500).json({
-        error: "Hugging Face token is missing. Add HF_TOKEN in Vercel."
+        error: "Gemini API key is missing. Add GEMINI_API_KEY in Vercel."
       });
     }
 
@@ -86,63 +75,62 @@ app.post("/api/chat", async (req, res) => {
       });
     }
 
-    const client = getClient();
+    const contents = messages.slice(-20).map((message) => ({
+      role: message.role === "assistant" ? "model" : "user",
+      parts: [{ text: message.content }]
+    }));
 
-    const response = await client.chat.completions.create({
-      model: HF_MODEL,
-      messages: [
-        {
-          role: "system",
-          content: SYSTEM_PROMPT
+    const apiUrl =
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: SYSTEM_PROMPT }]
         },
-        ...messages
-      ],
-      max_tokens: 500,
-      temperature: 0.5
+        contents,
+        generationConfig: {
+          maxOutputTokens: 500,
+          temperature: 0.5
+        }
+      })
     });
 
-    const reply =
-      response.choices?.[0]?.message?.content?.trim();
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error("GEMINI API ERROR:", {
+        status: response.status,
+        message: data.error?.message
+      });
+
+      return res.status(502).json({
+        error: data.error?.message || "Gemini API request failed."
+      });
+    }
+
+    const reply = data.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text || "")
+      .join("")
+      .trim();
 
     if (!reply) {
+      console.error("Gemini returned no response:", data);
+
       return res.status(502).json({
-        error: "The AI provider returned an empty response. Please try again."
+        error: "Gemini did not return a response. Please try again."
       });
     }
 
     return res.json({ reply });
 
   } catch (error) {
-    console.error("HUGGING FACE API ERROR:", {
-      message: error.message,
-      status: error.status,
-      code: error.code,
-      type: error.type
-    });
-
-    if (error.status === 401 || error.status === 403) {
-      return res.status(error.status).json({
-        error: "Hugging Face authentication failed. Check your HF_TOKEN and permissions."
-      });
-    }
-
-    if (error.status === 429) {
-      return res.status(429).json({
-        error: "The AI service is busy or its usage limit has been reached. Please try again later."
-      });
-    }
-
-    if (error.status === 404) {
-      return res.status(502).json({
-        error: "The selected model or API endpoint is unavailable. Check HF_MODEL."
-      });
-    }
-
-    if (error.status === 503) {
-      return res.status(503).json({
-        error: "The AI model is currently unavailable. Please try again shortly."
-      });
-    }
+    console.error("GEMINI SERVER ERROR:", error);
 
     return res.status(500).json({
       error: "The AI could not respond. Please check the server logs."
@@ -153,6 +141,6 @@ app.post("/api/chat", async (req, res) => {
 // Start server
 app.listen(PORT, () => {
   console.log(`Muqaddas AI Learning Assistant running on port ${PORT}`);
-  console.log(`AI Provider: Hugging Face`);
-  console.log(`AI Model: ${HF_MODEL}`);
+  console.log("AI Provider: Google Gemini");
+  console.log(`AI Model: ${GEMINI_MODEL}`);
 });
